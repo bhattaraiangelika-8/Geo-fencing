@@ -3,7 +3,7 @@ import json
 from django.contrib.auth.models import User
 from django.test import Client, TestCase, override_settings
 
-from .models import Animal, Fence, distance_m
+from .models import Alert, Animal, Fence, Reading, distance_m
 
 KEY = {"HTTP_X_API_KEY": "test-key"}
 LAT, LON = 27.671239, 85.440312
@@ -146,3 +146,128 @@ class PolygonFenceTests(TestCase):
         self.assertEqual(self.client.delete(f"/api/fences/{fid}").status_code, 200)
         self.client.logout()
         self.assertEqual(self.json("post", "/api/fences", {"name": "F", "polygon": tri}).status_code, 401)
+
+
+SAMPLE_LOG = """
+----------------------------
+CATTLE DATA RECEIVED
+Received Packet: 27.724109,85.544282
+Cattle Latitude: 27.724109
+Distance from Centre: 4.19 metres
+STATUS: INSIDE GEOFENCE
+RSSI: -95 dBm
+SNR: 9.50 dB
+----------------------------
+CATTLE DATA RECEIVED
+Received Packet: garbage
+Invalid packet format!
+----------------------------
+CATTLE DATA RECEIVED
+Received Packet: C2,27.724500,85.544800
+STATUS: OUTSIDE GEOFENCE
+RSSI: -101 dBm
+SNR: -2.25 dB
+"""
+
+
+@override_settings(STATION_API_KEY="test-key", BREACH_CONFIRM_READINGS=1)
+class StorageAndReplayTests(TestCase):
+    def setUp(self):
+        fence = Fence.objects.create(name="Field test", center_lat=27.724076, center_lon=85.544278, radius_m=50)
+        Animal.objects.create(tag="C1", fence=fence)
+        Animal.objects.create(tag="C2", fence=fence)
+
+    def import_log(self, *extra):
+        import tempfile
+        from io import StringIO
+
+        from django.core.management import call_command
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(SAMPLE_LOG)
+        out = StringIO()
+        call_command("import_serial_log", f.name, "--tag", "C1", "--start", "2026-11-20 14:00:00",
+                     "--interval", "2", *extra, stdout=out)
+        return out.getvalue()
+
+    def test_import_rebuilds_timeline_and_refuses_duplicates(self):
+        from django.core.management.base import CommandError
+        out = self.import_log()
+        self.assertIn("Imported 2 readings for C1, C2", out)
+        self.assertNotIn("disagree", out)  # server fence matches the receiver's verdicts
+        c1, c2 = Reading.objects.order_by("received_at")
+        self.assertEqual((c1.animal.tag, c1.rssi, c1.snr, c1.inside), ("C1", -95, 9.5, True))
+        self.assertEqual((c2.animal.tag, c2.snr, c2.inside), ("C2", -2.25, False))
+        self.assertEqual((c2.received_at - c1.received_at).total_seconds(), 2)
+        self.assertEqual(Alert.objects.get().animal.tag, "C2")
+
+        with self.assertRaises(CommandError):
+            self.import_log()
+        self.import_log("--replace")
+        self.assertEqual((Reading.objects.count(), Alert.objects.count()), (2, 1))
+
+    def test_replay_by_device_and_window(self):
+        self.import_log()
+        self.assertEqual(self.client.get("/api/replay").status_code, 401)
+        self.client.force_login(User.objects.create_user("farmer"))
+
+        d = self.client.get("/api/replay").json()  # default: 6 h before the newest reading
+        self.assertEqual(sorted(d["devices"]), ["C1", "C2"])
+        t, lat, lon, inside, dist, rssi, snr = d["devices"]["C1"][0]
+        self.assertEqual((lat, inside, rssi, snr), (27.724109, True, -95, 9.5))
+
+        only = self.client.get("/api/replay?tags=C2").json()["devices"]
+        self.assertEqual(list(only), ["C2"])
+        before = self.client.get("/api/replay", {"to": "2026-11-20T14:00:01+05:45"}).json()["devices"]
+        self.assertEqual(list(before), ["C1"])
+
+    def test_station_backfills_queued_packets_with_age(self):
+        from django.utils import timezone
+        r = self.client.post("/api/readings", {"id": "C1", "lat": 27.7241, "lon": 85.5443, "snr": "7.5",
+                                               "age_ms": 120_000}, **KEY)
+        self.assertEqual(r.content, b"OK IN")
+        reading = Reading.objects.get()
+        self.assertAlmostEqual((timezone.now() - reading.received_at).total_seconds(), 120, delta=5)
+        self.assertEqual(reading.snr, 7.5)
+        bad = self.client.post("/api/readings", {"id": "C1", "lat": 27.7241, "lon": 85.5443, "age_ms": "-5"}, **KEY)
+        self.assertEqual(bad.status_code, 400)
+
+
+class ManagementApiTests(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_user("farmer"))
+
+    def json(self, method, url, data):
+        return getattr(self.client, method)(url, json.dumps(data), content_type="application/json")
+
+    def test_circle_fence_and_animal_lifecycle(self):
+        bad = self.json("post", "/api/fences", {"name": "Tiny", "center_lat": LAT, "center_lon": LON, "radius_m": 1})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.json("post", "/api/fences", {"name": "No shape"}).status_code, 400)
+        f = self.json("post", "/api/fences", {"name": "Paddock", "center_lat": LAT, "center_lon": LON, "radius_m": 40}).json()["fence"]
+        self.assertEqual((f["radius_m"], f["polygon"]), (40, None))
+
+        self.assertEqual(self.json("post", "/api/animals", {"tag": "bad tag!", "fence": f["id"]}).status_code, 400)
+        self.assertEqual(self.json("post", "/api/animals", {"tag": "C1"}).status_code, 400)  # no fence
+        a = self.json("post", "/api/animals", {"tag": "C1", "name": "Daisy", "fence": f["id"]}).json()["animal"]
+        self.assertEqual((a["tag"], a["name"], a["readings"], a["last_at"]), ("C1", "Daisy", 0, None))
+        self.assertEqual(self.json("post", "/api/animals", {"tag": "C1", "fence": f["id"]}).status_code, 400)  # duplicate
+
+        self.assertEqual(self.json("patch", "/api/animals/C1", {"name": "Daisy II"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/animals").json()["animals"][0]["name"], "Daisy II")
+        self.assertEqual(self.client.delete(f"/api/fences/{f['id']}").status_code, 400)  # still has C1
+
+        # Circle -> boundary -> circle again
+        tri = [[LAT, LON], [LAT + 0.001, LON], [LAT, LON + 0.001]]
+        self.assertEqual(len(self.json("patch", f"/api/fences/{f['id']}", {"polygon": tri}).json()["fence"]["polygon"]), 3)
+        back = self.json("patch", f"/api/fences/{f['id']}", {"radius_m": 60}).json()["fence"]
+        self.assertEqual((back["polygon"], back["radius_m"]), (None, 60))
+
+        self.assertEqual(self.client.delete("/api/animals/C1").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/fences/{f['id']}").status_code, 200)
+
+    def test_alert_filter(self):
+        fence = Fence.objects.create(name="F", center_lat=LAT, center_lon=LON)
+        for tag in ("C1", "C2"):
+            Animal.objects.create(tag=tag, fence=fence).alerts.create(started_at="2026-11-21T08:00:00Z", lat=LAT, lon=LON)
+        self.assertEqual([a["tag"] for a in self.client.get("/api/alerts?tag=C2").json()["alerts"]], ["C2"])
+        self.assertEqual(len(self.client.get("/api/alerts?limit=1").json()["alerts"]), 1)

@@ -2,6 +2,7 @@ from math import asin, cos, hypot, radians, sin, sqrt
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 def distance_m(lat1, lon1, lat2, lon2):
@@ -93,11 +94,14 @@ class Reading(models.Model):
     inside = models.BooleanField()
     sats = models.PositiveSmallIntegerField(null=True, blank=True)
     rssi = models.SmallIntegerField(null=True, blank=True)
+    snr = models.FloatField(null=True, blank=True)
     seq = models.PositiveIntegerField(null=True, blank=True)
-    received_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    # Station receive time. Settable so imported experiment logs keep their own timeline.
+    received_at = models.DateTimeField(default=timezone.now, db_index=True)
 
     class Meta:
         ordering = ["-received_at"]
+        indexes = [models.Index(fields=["animal", "received_at"])]  # replay: one device over a time window
 
 
 class Alert(models.Model):

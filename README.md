@@ -2,18 +2,137 @@
 
 Django + PostgreSQL backend and a Vite + React dashboard (OpenStreetMap) for the GPS geo-fencing project.
 
-## Run locally
+**Feature walkthrough with screenshots of the real field-test data: [docs/FEATURES.md](docs/FEATURES.md).**
+
+## How it works: frontend, backend, database
+
+```
+ Cattle unit (GPS + LoRa)
+        │  "C1,lat,lon"
+        ▼
+ ESP32 receiver ──POST /api/readings (X-API-Key)──►  Django backend  ◄──JSON /api/*──►  React frontend
+ (firmware/receiver)                                 (tracker/views.py)   every 3 s      (frontend/src)
+                                                            │
+                                                            ▼
+                                                 PostgreSQL / SQLite
+                                           Fence · Animal · Reading · Alert
+```
+
+**1. Data comes in (hardware → backend).** The ESP32 receiver gets a LoRa packet from a cattle unit and POSTs it to `/api/readings`. `ingest()` in `tracker/views.py`:
+- checks the `X-API-Key` against `STATION_API_KEY`;
+- validates `lat`/`lon` and works out the receive time (`age_ms` for packets that were queued offline);
+- looks up the `Animal` by its tag;
+- calls `Animal.record()`.
+
+**2. The backend decides (backend → database).** `Animal.record()` in `tracker/models.py`:
+- measures the point against the animal's `Fence` (the drawn boundary, or the circle);
+- saves a `Reading` row: lat/lon, distance, inside, RSSI, SNR, time;
+- opens an `Alert` after `BREACH_CONFIRM_READINGS` consecutive outside readings, and closes it after the same number of inside readings.
+
+The station gets back `OK IN` or `OK OUT`.
+
+**3. The dashboard reads (frontend ↔ backend).** The React app signs in with a Django session (`/api/login`). Every 3 s, `useLive` in `frontend/src/lib/useLive.js` polls these endpoints:
+- `/api/latest`
+- `/api/alerts`
+- `/api/fences`
+
+It then redraws the map, the colours on the ear tags and the breach banner. Other pages call the backend on demand:
+- **Replay** calls `/api/replay` for a time window.
+- **Fences** and **Animals** POST, PATCH or DELETE through the `/api/fences` and `/api/animals` endpoints. These writes need the CSRF token.
+- **Simulation** calls `/api/sim/tick` to make fake readings that go through the same `record()` path.
+
+**4. Database tables** (`tracker/models.py`)
+
+| Table | Holds | Links |
+|---|---|---|
+| `Fence` | Pasture: polygon or centre + radius | one fence → many animals |
+| `Animal` | Tag (e.g. `C1`), name, `simulated` flag | belongs to one fence (can't delete a fence that is in use) |
+| `Reading` | One GPS fix: lat, lon, distance, inside, sats, RSSI, SNR, time | belongs to an animal; indexed by (animal, time) for replay |
+| `Alert` | One breach: start, end (empty while the animal is still outside), position | belongs to an animal |
+
+In development, Vite (:5173) forwards `/api` and `/admin` to Django (:8001). In production, run `npm run build`: Django then serves `frontend/dist` at `/`, so one server handles everything.
+
+## Setup on a new machine
+
+### 1. Install the prerequisites
+
+| Tool | Version | Needed for |
+|---|---|---|
+| [Git](https://git-scm.com/) | any | cloning the repo |
+| [Python](https://www.python.org/downloads/) | 3.12+ (Django 6.1 requires it) | backend |
+| [Node.js](https://nodejs.org/) | 22 LTS | frontend |
+| [Docker Desktop](https://www.docker.com/products/docker-desktop/) | optional | PostgreSQL, or running everything in containers |
+| `make` | optional | the shortcuts in `Makefile` (Git Bash on Windows: `winget install GnuWin32.Make`) |
+
+On Windows, run the commands below in **Git Bash**. On Linux/macOS, replace `.venv/Scripts/` with `.venv/bin/`.
+
+### 2. Clone the repo and create `.env`
+
+```sh
+git clone <repo-url> Geo_fencing
+cd Geo_fencing
+cp .env.example .env      # .env is git-ignored; edit the values if needed
+```
+
+`.env` holds the database settings, the station API key and the dev admin login (`admin` / `change-me-dev-only`).
+
+### 3a. Quickest: everything in Docker
+
+You only need Docker for this option.
+
+```sh
+docker compose --profile app up -d          # or: make up
+docker compose exec backend python manage.py createsuperuser --noinput
+```
+
+Open http://localhost:5173 and sign in with the admin from `.env`. Stop everything with `docker compose --profile app down`.
+
+### 3b. Local Python + Node, SQLite (no Docker)
 
 ```sh
 python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt   # .venv/bin/pip on Linux/macOS
+.venv/Scripts/python -m pip install -r requirements.txt
+cd frontend && npm install && cd ..
+
 .venv/Scripts/python manage.py migrate
-.venv/Scripts/python manage.py createsuperuser
-.venv/Scripts/python manage.py runserver
+.venv/Scripts/python manage.py createsuperuser        # choose your username/password
+.venv/Scripts/python manage.py runserver 127.0.0.1:8001
 ```
 
-1. Open http://127.0.0.1:8000/admin/. Add a **Fence** (center lat/lon and radius), then an **Animal** whose tag matches the cattle unit's ID (e.g. `C1`).
-2. Start the frontend (see below) and sign in with your superuser.
+In a second terminal:
+
+```sh
+cd frontend
+npm run dev                                           # http://localhost:5173
+```
+
+Django reads environment variables only, not `.env`. With no `POSTGRES_DB` set, it uses `db.sqlite3`.
+
+### 3c. Local Python + Node, PostgreSQL in Docker
+
+```sh
+make setup        # venv + pip install + npm install
+make dev          # starts Postgres (:5433), migrates, runs Django (:8001) + Vite (:5173)
+```
+
+The first time, create the admin in another terminal:
+
+```sh
+set -a; . ./.env; set +a
+.venv/Scripts/python manage.py createsuperuser --noinput
+```
+
+### 4. Check that it works
+
+```sh
+.venv/Scripts/python manage.py test tracker     # backend tests
+make e2e                                        # full HTTP flow; needs the server from 3c running
+```
+
+### 5. First use
+
+1. Open http://localhost:5173 and sign in with your superuser. The Django admin is at http://localhost:8001/admin/.
+2. On **Fences**, draw the pasture boundary or place a circle. On **Animals**, register each animal with the tag its cattle unit sends (e.g. `C1`).
 3. Optionally run `.venv/Scripts/python simulate.py --lat <fence lat> --lon <fence lon>` to send fake *station* readings for a real animal.
 
 Run the tests with `.venv/Scripts/python manage.py test tracker`.
@@ -31,26 +150,74 @@ npm run build      # writes frontend/dist; Django then serves the app at /
 
 The dev proxy targets `http://127.0.0.1:8001` by default. Set `BACKEND_URL=http://127.0.0.1:8000 npm run dev` if Django runs on a different port.
 
-The header has two modes:
+The app has a side rail with these pages. Each page has its own link (`#/fences`, `#/replay?tags=C1`, …), so the browser's back button and bookmarks work.
 
-- **Live data**: animals registered in admin, fed by the monitoring station through `POST /api/readings`. The Station card shows when the last packet arrived. An animal with no packet for 60 s is shown grey as "No signal".
-- **Simulation**: three virtual cows (`SIM-1` wanders far out, `SIM-2` stays inside, `SIM-3` grazes near the edge) around a 50 m "Simulation pasture".
-  - Start/Pause, speed and Reset controls.
-  - Each step goes through the same geo-fence and alert code as real data, but simulated animals are flagged `simulated=True` and never appear in Live mode.
-  - The browser drives the steps, so the simulation stops when the tab closes.
+- **Live map**: where each animal is now.
+  - Animals are shown as ear tags in green (inside), red (outside, pulsing) or grey (no packet for 60 s).
+  - A banner lists every animal that is outside, each with a **Locate** button.
+  - Click an animal to see its position, signal and 6-hour track.
+- **Replay**: plays back stored readings by device and time window.
+  - The trail is coloured by inside/outside, with distance and RSSI charts and a summary card.
+  - **Download CSV** exports the loaded readings.
+- **Fences**: manage pasture boundaries.
+  - **Draw boundary**: click each corner on the map.
+  - **Place circle**: click the centre, then click the edge. You can also type the radius in metres.
+  - Each fence shows its area, perimeter and assigned animals.
+  - You can switch a fence between circle and drawn boundary.
+  - Delete is refused while animals use the fence.
+- **Animals**: the herd register.
+  - Register a tag; rename an animal; move it to another fence.
+  - Open an animal in Live map or Replay.
+  - Delete an animal along with its readings (asks twice).
+- **Alerts**: every fence breach, filterable by animal and by state (still outside / returned). **Replay** opens the 10 minutes around a breach.
+- **Simulation**: three virtual cows around a 50 m test pasture.
+  - `SIM-1` wanders far out, `SIM-2` stays inside, `SIM-3` grazes near the edge.
+  - They go through the same fence and alert code as real data but are stored separately (`simulated=True`).
+  - The browser drives the steps, so the simulation stops when you leave the page.
 
-### Drawing fences
+Every map has these controls:
 
-The **Fences** panel (Live mode) draws boundaries on the map with [Leaflet-Geoman](https://github.com/geoman-io/leaflet-geoman):
+- **Locate cattle**: zoom to the animals, or to the selected one.
+- **Whole field**: zoom to every fence.
+- **Satellite / Map**: switch the base map. Satellite imagery is from Esri; the street map is from OpenStreetMap.
+- **Highlight field**: dim everything outside the fences, so the pasture stands out.
 
-- **+ Draw fence**: click the map to place corners, click the first corner to close the shape, name it, **Save fence**.
-- **Edit**: drag corners; drag a middle point to add one, right-click a corner to remove it. Editing a circle fence turns it into a 24-corner boundary.
-- **Delete** asks for a second click and is refused while animals still use the fence.
-- Select an animal to move it to another fence with the **Fence for…** dropdown.
+Fence rules:
 
-A fence with a drawn boundary uses it for inside/outside, and the reading's distance is to the nearest **edge**. Old circle fences keep working, measured from the **center**. A new shape applies from the next packet on. Saving a boundary also stores an enclosing circle (center + radius) that the cattle unit can use as a rough on-board check.
+- A fence with a drawn boundary uses that boundary for inside/outside, and a reading's distance is measured to the nearest **edge**.
+- A circle fence measures distance from its **centre**.
+- A new shape applies from the next packet on.
+- Saving a boundary also stores an enclosing circle (centre + radius) that the cattle unit can use as a rough on-board check.
 
-Click an animal to see its 6-hour track. Click an alert to fly to where the breach happened.
+Run `node frontend/src/lib/geo.check.mjs` to check the area/perimeter helpers.
+
+## Hardware → database → replay
+
+Every reading is stored in the `Reading` table: device tag, time, lat/lon, distance, inside/outside, RSSI, SNR. It is indexed by (animal, time) for replay.
+
+**Live, from the receiver.** Flash `firmware/receiver/receiver.ino` to the ESP32 receiver after setting `WIFI_SSID`, `WIFI_PASS`, `SERVER_URL` and `STATION_KEY` at the top. Run Django on the LAN with `manage.py runserver 0.0.0.0:8001`. The receiver:
+
+- keeps the LCD and Serial output it had before;
+- POSTs each packet to `/api/readings`;
+- queues up to 300 packets in RAM while WiFi is down, then sends them with `age_ms` so the server stores the time each packet was actually received.
+
+Packets can be `C1,lat,lon` (send this from each cattle unit when you have more than one) or plain `lat,lon`, which is stored as `DEFAULT_TAG`.
+
+**From a saved Serial log.** The Serial log has no clock, so timestamps are rebuilt from a start time and the send interval:
+
+```sh
+.venv/Scripts/python manage.py import_serial_log "geo fence.txt" --tag C1 --start "2026-11-20 14:00:00" --interval 1
+```
+
+The tag must already exist in admin. The command refuses to import twice into the same time window (`--replace` overwrites it). It also warns if the server's fence disagrees with the receiver's INSIDE/OUTSIDE. For the field-test log, use a 50 m circle centred at **27.724076, 85.544278**, which was fitted from the logged distances with 0 disagreements.
+
+**Replay.** The dashboard's **Replay** mode does the following:
+
+- picks devices and a From/To window, defaulting to the newest 6 hours that have data;
+- plays the tracks back at 1×, 10× or 60×, skipping quiet gaps;
+- lets you scrub to any moment to see each animal's status, distance, RSSI and SNR at that time.
+
+The API behind it is `GET /api/replay?tags=C1,C2&from=ISO&to=ISO`.
 
 ## With PostgreSQL (Docker)
 
@@ -124,10 +291,12 @@ Session auth. Signed-out requests get 401 JSON. POSTs need the `X-CSRFToken` hea
 | POST | `/api/login`, `/api/logout` | JSON `{username, password}` / nothing |
 | GET | `/api/latest?mode=live\|sim` | Each animal's fence, latest reading and whether an alert is open |
 | GET | `/api/track/<tag>?hours=6` | `[lat, lon]` points |
-| GET | `/api/alerts?mode=live\|sim` | Last 100 alerts |
+| GET | `/api/alerts?mode=live\|sim&tag=C1&limit=100` | Newest alerts (limit up to 500) |
+| GET | `/api/replay?tags=C1,C2&from=ISO&to=ISO` | Readings per device, oldest first: `[epoch_ms, lat, lon, inside, distance_m, rssi, snr]` |
 | GET | `/api/fences?mode=live\|sim` | Fences with `polygon` (`[[lat, lon], ...]` or `null` for a circle) and animal count |
-| POST | `/api/fences` | JSON `{name, polygon}`, 3–500 points |
-| PATCH / DELETE | `/api/fences/<id>` | JSON `{name?, polygon?}` / delete (400 while animals use it) |
-| PATCH | `/api/animals/<tag>` | JSON `{fence: id}` moves the animal to that fence |
+| POST | `/api/fences` | JSON `{name, polygon}` (3–500 points) or `{name, center_lat, center_lon, radius_m}` (5–5000 m) |
+| PATCH / DELETE | `/api/fences/<id>` | Same fields, all optional; sending a centre/radius turns a boundary back into a circle / delete (400 while animals use it) |
+| GET / POST | `/api/animals` | Live herd with reading count, last packet and status / JSON `{tag, name, fence}` registers one |
+| PATCH / DELETE | `/api/animals/<tag>` | JSON `{name?, fence?}` / delete with its readings and alerts |
 | POST | `/api/sim/tick` | Advance every simulated animal one step (creates the sim herd on first call) |
 | POST | `/api/sim/reset` | Delete simulated readings and alerts |

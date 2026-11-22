@@ -14,5 +14,38 @@ services:
       interval: 2s
       retries: 15
 
+  backend:
+    profiles: [app]
+    image: python:3.13-slim
+    working_dir: /app
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      PIP_ROOT_USER_ACTION: ignore
+    command: sh -c "pip install -q -r requirements.txt && python manage.py migrate && python manage.py runserver 0.0.0.0:8001"
+    ports:
+      - "8001:8001"
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    profiles: [app]
+    image: node:22-alpine
+    working_dir: /app
+    environment:
+      BACKEND_URL: http://backend:8001
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules  # keep host (Windows) node_modules out of the Linux container
+    depends_on:
+      - backend
+
 volumes:
   pgdata:
