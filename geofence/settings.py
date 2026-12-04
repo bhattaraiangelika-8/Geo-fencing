@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 import os
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -84,8 +85,23 @@ WSGI_APPLICATION = 'geofence.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-# PostgreSQL when POSTGRES_DB is set, SQLite otherwise (local dev / tests).
-if os.environ.get('POSTGRES_DB'):
+# DATABASE_URL (Neon, written by `neon init`) > POSTGRES_* (local Docker) > SQLite (tests).
+if db_url := os.environ.get('DATABASE_URL'):
+    u = urlsplit(db_url)
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': u.path.lstrip('/'),
+            'USER': unquote(u.username or ''),
+            'PASSWORD': unquote(u.password or ''),
+            'HOST': u.hostname,
+            'PORT': u.port or 5432,
+            'OPTIONS': dict(parse_qsl(u.query)),  # sslmode=require etc.
+            # Neon's pooled URL goes through PgBouncer (transaction mode): no server-side cursors.
+            'DISABLE_SERVER_SIDE_CURSORS': True,
+        }
+    }
+elif os.environ.get('POSTGRES_DB'):
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',

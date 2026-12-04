@@ -154,13 +154,14 @@ Without `POSTGRES_DB` set, the app uses SQLite, which is fine for development.
 
 The database runs on [Neon](https://neon.tech) and the app (Django + built React, one Docker service) on [Render](https://render.com). The `Dockerfile` and `render.yaml` in this repo set it up.
 
-1. **Neon:** create a project (Postgres 17). On *Connect*, copy the connection string `postgresql://USER:PASSWORD@HOST/DB?sslmode=require`.
-2. **Copy your data** (fences, animals, readings, alerts and the admin login) from local Postgres to Neon:
+1. **Neon:** the project `geo-fencing` (Singapore) was created with `neon init`, which wrote `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` into `.env`. When `DATABASE_URL` is set, Django uses it instead of the `POSTGRES_*` variables. Delete that line from `.env` to go back to local Postgres.
+2. **Data:** the local Postgres was copied to Neon once. Run both tools inside the container so their versions match:
    ```sh
-   docker exec geo_fencing-db-1 pg_dump -U geofence --no-owner --no-privileges geofence | psql "<neon connection string>"
+   export U="<DATABASE_URL_UNPOOLED from .env>"
+   docker exec -e U geo_fencing-db-1 sh -c 'pg_dump -U geofence --no-owner --no-privileges geofence | psql "$U" -v ON_ERROR_STOP=1 --single-transaction'
    ```
-   Or start empty: the service runs `migrate` on start, then `python manage.py loaddata field_data` with the Neon variables set.
-3. **Render:** *New → Blueprint*, pick this GitHub repo. Fill in `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` from the Neon string. The first build takes a few minutes; the app is then at `https://<service>.onrender.com`.
+   On an empty Neon branch, `migrate` + `loaddata field_data` also works.
+3. **Render:** *New → Blueprint*, pick this GitHub repo, and paste `DATABASE_URL` from `.env` when asked. The first build takes a few minutes; the app is then at `https://<service>.onrender.com`.
 4. **Receiver firmware:** set `SERVER_URL` to `https://<service>.onrender.com/api/readings` and `STATION_KEY` to the `STATION_API_KEY` that Render generated (Render dashboard → *Environment*).
 
 The free Render plan sleeps after 15 minutes with no requests and takes about a minute to wake up. The receiver keeps unsent packets in its queue and retries, so readings arrive late rather than getting lost.

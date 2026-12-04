@@ -12,13 +12,5 @@ services:
         generateValue: true
       - key: STATION_API_KEY        # copy this value into firmware STATION_KEY
         generateValue: true
-      - key: PGSSLMODE              # Neon requires TLS
-        value: require
-      - key: POSTGRES_HOST          # Neon: ep-xxxx.<region>.aws.neon.tech
-        sync: false
-      - key: POSTGRES_DB
-        sync: false
-      - key: POSTGRES_USER
-        sync: false
-      - key: POSTGRES_PASSWORD
+      - key: DATABASE_URL           # Neon pooled connection string (value of DATABASE_URL in your .env)
         sync: false
