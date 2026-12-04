@@ -12,7 +12,7 @@ export function dur(ms) {
   const s = Math.round(ms / 1000)
   if (s < 60) return `${s} s`
   if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`
-  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
 }
 export const coord = (lat, lon) => `${lat.toFixed(6)}, ${lon.toFixed(6)}`
 export function area(m2) {

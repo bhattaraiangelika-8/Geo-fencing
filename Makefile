@@ -5,7 +5,7 @@ export
 
 PY := $(if $(wildcard .venv/Scripts/python.exe),.venv/Scripts/python,.venv/bin/python)
 
-.PHONY: up down logs dev setup db migrate backend frontend test e2e build
+.PHONY: up down logs dev setup db migrate seed backend frontend test e2e build
 
 # All-in-Docker: Postgres + Django (:8001) + Vite (:5173).
 up:
@@ -31,6 +31,9 @@ db:
 
 migrate:
 	$(PY) manage.py migrate
+
+seed:
+	$(PY) manage.py loaddata field_data
 
 backend: db migrate
 	$(PY) manage.py runserver 127.0.0.1:8001

@@ -8,6 +8,7 @@ const backend = { target: process.env.BACKEND_URL || 'http://127.0.0.1:8001', ch
 export default defineConfig({
   plugins: [react()],
   server: {
+    allowedHosts: ['.ngrok-free.app'],
     proxy: {
       '/api': backend,
       '/admin': backend,

@@ -122,6 +122,17 @@ set -a; . ./.env; set +a
 .venv/Scripts/python manage.py createsuperuser --noinput
 ```
 
+### Optional: load the field-test data
+
+`tracker/fixtures/field_data.json` holds the recorded data: 4 fences, 7 cattle (C1–C10), 1,530 readings and 15 alerts. Load it after `migrate`, on an empty database:
+
+```sh
+docker compose exec backend python manage.py loaddata field_data   # 3a (Docker)
+make seed                                                           # 3b / 3c (local venv)
+```
+
+To refresh the file from your own database: `python manage.py dumpdata tracker --indent 1 -o tracker/fixtures/field_data.json`.
+
 ### 4. Check that it works
 
 ```sh
