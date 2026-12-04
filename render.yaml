@@ -1,0 +1,24 @@
+# Render Blueprint: New > Blueprint > pick this repo. Database lives on Neon (see README "Deploy online").
+services:
+  - type: web
+    name: herd-watch
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: DJANGO_DEBUG
+        value: "0"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: STATION_API_KEY        # copy this value into firmware STATION_KEY
+        generateValue: true
+      - key: PGSSLMODE              # Neon requires TLS
+        value: require
+      - key: POSTGRES_HOST          # Neon: ep-xxxx.<region>.aws.neon.tech
+        sync: false
+      - key: POSTGRES_DB
+        sync: false
+      - key: POSTGRES_USER
+        sync: false
+      - key: POSTGRES_PASSWORD
+        sync: false

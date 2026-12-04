@@ -15,11 +15,13 @@
 #include <LiquidCrystal_I2C.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 
 // ---------------- EDIT THESE ------------------------
 #define WIFI_SSID     "your-wifi"
 #define WIFI_PASS     "your-password"
-// The PC running Django, reachable from the ESP32 (run: manage.py runserver 0.0.0.0:8001)
+// Online (Render):  "https://<your-service>.onrender.com/api/readings"
+// Local PC instead: "http://192.168.1.10:8001/api/readings" (run: manage.py runserver 0.0.0.0:8001)
 #define SERVER_URL    "http://192.168.1.10:8001/api/readings"
 #define STATION_KEY   "dev-station-key"   // must equal STATION_API_KEY on the server
 #define DEFAULT_TAG   "C1"                // used when a packet carries no id
@@ -68,9 +70,15 @@ bool uploadOne() {
   snprintf(body, sizeof(body), "id=%s&lat=%.6f&lon=%.6f&rssi=%d&snr=%.2f&age_ms=%lu",
            p.id, p.lat, p.lon, p.rssi, p.snr, (unsigned long)(millis() - p.rxMs));
 
+  // ponytail: TLS without certificate check (traffic is encrypted, server identity not verified).
+  // Add tls.setCACert(<root CA PEM>) to block a man-in-the-middle.
+  static WiFiClientSecure tls;
+  tls.setInsecure();
   HTTPClient http;
-  http.setTimeout(3000);
-  http.begin(SERVER_URL);
+  http.setTimeout(5000);
+  http.setReuse(true);  // keep the TLS connection open between packets (handshake costs ~1 s)
+  if (strncmp(SERVER_URL, "https", 5) == 0) http.begin(tls, SERVER_URL);
+  else http.begin(SERVER_URL);
   http.addHeader("Content-Type", "application/x-www-form-urlencoded");
   http.addHeader("X-API-Key", STATION_KEY);
   int code = http.POST(body);

@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib import admin
 from django.urls import path, re_path
 from django.views.static import serve
@@ -19,6 +20,7 @@ urlpatterns = [
     path("api/sim/reset", views.sim_reset),
     path("admin/", admin.site.urls),
     # Built React app (frontend/dist). ponytail: Django serves the files itself; put nginx in front if traffic grows.
+    re_path(r"^static/(?P<path>.*)$", serve, {"document_root": settings.STATIC_ROOT}),  # admin CSS when DEBUG=0
     re_path(r"^assets/(?P<path>.*)$", serve, {"document_root": views.FRONTEND_DIST / "assets"}),
     path("", views.frontend),
 ]

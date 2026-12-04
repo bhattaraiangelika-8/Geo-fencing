@@ -150,6 +150,21 @@ Run the tests with `.venv/Scripts/python manage.py test tracker`.
 
 Without `POSTGRES_DB` set, the app uses SQLite, which is fine for development.
 
+## Deploy online (Neon + Render, free)
+
+The database runs on [Neon](https://neon.tech) and the app (Django + built React, one Docker service) on [Render](https://render.com). The `Dockerfile` and `render.yaml` in this repo set it up.
+
+1. **Neon:** create a project (Postgres 17). On *Connect*, copy the connection string `postgresql://USER:PASSWORD@HOST/DB?sslmode=require`.
+2. **Copy your data** (fences, animals, readings, alerts and the admin login) from local Postgres to Neon:
+   ```sh
+   docker exec geo_fencing-db-1 pg_dump -U geofence --no-owner --no-privileges geofence | psql "<neon connection string>"
+   ```
+   Or start empty: the service runs `migrate` on start, then `python manage.py loaddata field_data` with the Neon variables set.
+3. **Render:** *New → Blueprint*, pick this GitHub repo. Fill in `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` from the Neon string. The first build takes a few minutes; the app is then at `https://<service>.onrender.com`.
+4. **Receiver firmware:** set `SERVER_URL` to `https://<service>.onrender.com/api/readings` and `STATION_KEY` to the `STATION_API_KEY` that Render generated (Render dashboard → *Environment*).
+
+The free Render plan sleeps after 15 minutes with no requests and takes about a minute to wake up. The receiver keeps unsent packets in its queue and retries, so readings arrive late rather than getting lost.
+
 ## Frontend (`frontend/`, Vite + React + react-leaflet)
 
 ```sh
